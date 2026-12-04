@@ -1,0 +1,32 @@
+name: Release
+
+# A pushed vX.Y.Z tag builds the binaries, publishes the GitHub release and
+# updates the formula in 10e-ab/homebrew-tap. HOMEBREW_TAP_GITHUB_TOKEN is a
+# token that may push to that repository; the workflow's own GITHUB_TOKEN
+# reaches only this one.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}

@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+version: 2
+
+project_name: alternera
+
+# go.mod must be tidy at the tag: the release builds the committed files,
+# and a hook that rewrote them would ship source the tag does not hold.
+before:
+  hooks:
+    - go mod tidy -diff
+
+builds:
+  - id: alternera
+    main: ./cmd/alternera
+    binary: alternera
+    env:
+      - CGO_ENABLED=0
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    # The version the client compares with the installation's: 0.9.0 for the
+    # v0.9.0 tag, as the server reports it.
+    ldflags:
+      - -s -w -X github.com/10e-ab/alternera-cli/internal/client.Version={{ .Version }}
+
+archives:
+  - id: alternera
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+# The history before the split came from 10e-ab/alternera, whose "(#123)"
+# references GitHub would link to this repository's issues, so the release
+# notes are written by hand on the GitHub release instead of generated.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: 10e-ab
+    name: alternera-cli
+
+# A cask, the form GoReleaser publishes to a tap since `brews` was
+# deprecated. The binaries are not notarised, so the hook clears macOS's
+# quarantine flag on install.
+homebrew_casks:
+  - name: alternera
+    binaries: [alternera]
+    homepage: https://github.com/10e-ab/alternera-cli
+    description: Command-line client for Alternera's HTTP API
+    repository:
+      owner: 10e-ab
+      name: homebrew-tap
+      token: '{{ envOrDefault "HOMEBREW_TAP_GITHUB_TOKEN" "" }}'
+    commit_author:
+      name: 10:e AB release bot
+      email: info@10e.se
+    hooks:
+      post:
+        install: |
+          if system_command("/usr/bin/xattr", args: ["-h"]).exit_status == 0
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/alternera"]
+          end
