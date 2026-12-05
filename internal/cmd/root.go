@@ -167,6 +167,9 @@ Start with:
 		if r.use == "apis" {
 			a.apiCommands(c)
 		}
+		if r.use == "envs" {
+			a.envCommands(c)
+		}
 		root.AddCommand(c)
 	}
 	for _, r := range toolResources {
