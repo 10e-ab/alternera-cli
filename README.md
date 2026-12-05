@@ -1,10 +1,12 @@
 # alternera-cli
 
 `alternera` is the command-line client for [Alternera](https://github.com/10e-ab/alternera),
-an HTTP proxy that records the traffic passing through it. The client talks to an
-installation's HTTP API: it moves configuration from one installation to another
-(a test setup to production, say) and scripts a setup. It keeps no state but its
-contexts, so the installation may be on the same machine or across the network.
+an HTTP proxy and API gateway. It talks to an installation's HTTP API: it moves
+configuration from one installation to another (a test setup to production, say)
+and scripts a setup. Each installation it talks to is a *context*: a name for its
+URL, an API key and a default tenant, kept in `~/.config/alternera/config.yaml`.
+That file is the client's only state, so the installation may be on the same
+machine or across the network.
 
 The client and the installation share a version: `alternera version` shows both
 and warns when they differ, since neither keeps compatibility with another
