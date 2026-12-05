@@ -9,7 +9,11 @@ import (
 	"archive/zip"
 	"bytes"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -114,4 +118,72 @@ func str(v any) string {
 		return ""
 	}
 	return fmt.Sprint(v)
+}
+
+// ZipDir packs the files under dir, at their paths relative to it, into a
+// ZIP: a release directory (release.yaml and a file per pipeline, the form
+// `releases export --dir` writes) goes to the install's import this way,
+// which reads it back as the release. Dot files and folders (.git) are
+// left out, and a link or other file inside it that is not a plain one is
+// refused rather than followed out of the directory; dir itself may be a
+// link to the directory.
+func ZipDir(dir string) ([]byte, error) {
+	// The directory itself may be reached through a link
+	// (releases/current -> releases/1.4.0); the links inside it are refused.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != dir && strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a plain file (a link or a device): a directory to import holds plain files only", path)
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		f, err := w.Create(filepath.ToSlash(rel))
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(data)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("packing %s: %w", dir, err)
+	}
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// ReadFileOrDir reads a file, or packs a directory with ZipDir.
+func ReadFileOrDir(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return ZipDir(path)
+	}
+	return os.ReadFile(path)
 }

@@ -70,7 +70,7 @@ var resources = []resource{
 	{
 		use: "envs", aliases: []string{"env", "environments"}, short: "Environments",
 		path: "/environments", typ: "environment", key: "name",
-		columns: []string{"name", "is_active", "color", "description"},
+		columns: []string{"position", "name", "source", "color", "description"},
 		create:  true, update: true,
 	},
 	{

@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"encoding/base64"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -111,24 +113,116 @@ func (a *app) releasesCommand() *cobra.Command {
 	create.Flags().BoolVar(&activate, "activate", false, "make it the one the tenant runs (needs release control on)")
 	c.AddCommand(create)
 
-	c.AddCommand(&cobra.Command{
-		Use: "activate VERSION", Short: "Make a release the one the tenant runs",
+	var activateEnv string
+	activateCmd := &cobra.Command{
+		Use: "activate VERSION", Short: "Make a release the one the tenant runs, or the one an environment runs",
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			id, base, err := a.findRelease(args[0])
 			if err != nil {
 				return err
 			}
-			ok, err := a.confirm(fmt.Sprintf("Activate release %s", args[0]))
+			body, where, err := a.environmentBody(activateEnv)
+			if err != nil {
+				return err
+			}
+			ok, err := a.confirm(fmt.Sprintf("Activate release %s%s", args[0], where))
 			if err != nil || !ok {
 				return orAborted(err)
 			}
 			var out map[string]any
-			if err := a.cli.PlainJSONAPI("POST", base+"/"+id+"/activate", map[string]any{}, &out); err != nil {
+			if err := a.cli.PlainJSONAPI("POST", base+"/"+id+"/activate", body, &out); err != nil {
 				return err
 			}
-			fmt.Fprintf(a.stderr, "activated release %s\n", args[0])
+			fmt.Fprintf(a.stderr, "activated release %s%s\n", args[0], where)
 			return nil
+		},
+	}
+	activateCmd.Flags().StringVar(&activateEnv, "env", "", "in this environment, by name or id (default: the tenant's default one)")
+	c.AddCommand(activateCmd)
+
+	c.AddCommand(&cobra.Command{
+		Use:   "promote VERSION",
+		Short: "Make a release live in the next environment after the furthest one it is live in",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			id, base, err := a.findRelease(args[0])
+			if err != nil {
+				return err
+			}
+			ok, err := a.confirm(fmt.Sprintf("Promote release %s to the next environment", args[0]))
+			if err != nil || !ok {
+				return orAborted(err)
+			}
+			var out struct {
+				Environment struct {
+					Name string `json:"name"`
+				} `json:"environment"`
+			}
+			if err := a.cli.PlainJSONAPI("POST", base+"/"+id+"/promote", map[string]any{}, &out); err != nil {
+				return err
+			}
+			fmt.Fprintf(a.stderr, "release %s is live in %s\n", args[0], out.Environment.Name)
+			return nil
+		},
+	})
+
+	var rollbackEnv string
+	rollback := &cobra.Command{
+		Use:   "rollback VERSION",
+		Short: "Go back to a release, in an environment or in the default one",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			id, base, err := a.findRelease(args[0])
+			if err != nil {
+				return err
+			}
+			body, where, err := a.environmentBody(rollbackEnv)
+			if err != nil {
+				return err
+			}
+			ok, err := a.confirm(fmt.Sprintf("Roll back to release %s%s", args[0], where))
+			if err != nil || !ok {
+				return orAborted(err)
+			}
+			var out map[string]any
+			if err := a.cli.PlainJSONAPI("POST", base+"/"+id+"/rollback", body, &out); err != nil {
+				return err
+			}
+			fmt.Fprintf(a.stderr, "rolled back to release %s%s\n", args[0], where)
+			return nil
+		},
+	}
+	rollback.Flags().StringVar(&rollbackEnv, "env", "", "in this environment, by name or id (default: the tenant's default one)")
+	c.AddCommand(rollback)
+
+	c.AddCommand(&cobra.Command{
+		Use: "environments", Aliases: []string{"envs"}, Short: "What each environment runs, in order, the default one (Live) last",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			base, cl, err := a.tenantPath("/pipeline-releases")
+			if err != nil {
+				return err
+			}
+			var out struct {
+				Environments []map[string]any `json:"environments"`
+			}
+			if err := cl.PlainJSONAPI("GET", base+"/environments", nil, &out); err != nil {
+				return err
+			}
+			if a.output == "table" || a.output == "" {
+				// The table names the release by version and counts the
+				// pipelines; json and yaml carry them whole.
+				for _, e := range out.Environments {
+					if r, ok := e["release"].(map[string]any); ok {
+						e["release"] = r["version"]
+					}
+					if p, ok := e["pipelines"].(map[string]any); ok {
+						e["pipelines"] = len(p)
+					}
+				}
+			}
+			return a.print(out.Environments, []string{"name", "source", "release", "follows_default", "pipelines"})
 		},
 	})
 
@@ -160,21 +254,41 @@ func (a *app) releasesCommand() *cobra.Command {
 	}
 	c.AddCommand(control)
 
-	var outFile string
+	var outFile, outDir string
 	export := &cobra.Command{
-		Use: "export VERSION", Short: "Write a release's YAML",
+		Use: "export VERSION", Short: "Write a release's YAML, or its directory",
+		Long: `export writes a release as one YAML file, or with --dir as a directory:
+release.yaml and a file per pipeline, without database ids or the export
+time, so the same release always gives the same files. That is the form git
+carries between machines; import and apply take the directory back.
+
+--dir writes into DIR, replacing the release files already there
+(release.yaml and the pipelines, schemas, api_definitions and files
+folders) and leaving everything else, such as .git, alone.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			id, base, err := a.findRelease(args[0])
 			if err != nil {
 				return err
 			}
-			var out struct {
-				YAML         string `json:"yaml"`
-				Masked       bool   `json:"masked"`
-				FilesLeftOut []any  `json:"files_left_out"`
+			if outDir != "" && outFile != "" {
+				return usagef("--out and --dir cannot go together")
 			}
-			if err := a.cli.PlainJSONAPI("GET", base+"/"+id+"/export", nil, &out); err != nil {
+			path := base + "/" + id + "/export"
+			if outDir != "" {
+				path += "?layout=directory"
+			}
+			var out struct {
+				YAML  string `json:"yaml"`
+				Files []struct {
+					Path     string `json:"path"`
+					Content  string `json:"content"`
+					Encoding string `json:"encoding"`
+				} `json:"files"`
+				Masked       bool  `json:"masked"`
+				FilesLeftOut []any `json:"files_left_out"`
+			}
+			if err := a.cli.PlainJSONAPI("GET", path, nil, &out); err != nil {
 				return err
 			}
 			if out.Masked {
@@ -182,6 +296,13 @@ func (a *app) releasesCommand() *cobra.Command {
 			}
 			if len(out.FilesLeftOut) > 0 {
 				fmt.Fprintf(a.stderr, "note: %d step files were left out\n", len(out.FilesLeftOut))
+			}
+			if outDir != "" {
+				files := make([]releaseFile, 0, len(out.Files))
+				for _, f := range out.Files {
+					files = append(files, releaseFile{f.Path, f.Content, f.Encoding})
+				}
+				return writeReleaseDir(outDir, files)
 			}
 			if outFile == "" || outFile == "-" {
 				_, err = fmt.Fprint(a.stdout, out.YAML)
@@ -191,6 +312,7 @@ func (a *app) releasesCommand() *cobra.Command {
 		},
 	}
 	export.Flags().StringVarP(&outFile, "out", "O", "", "file to write (default: stdout)")
+	export.Flags().StringVar(&outDir, "dir", "", "write the release as a directory into DIR")
 	c.AddCommand(export)
 	return c
 }
@@ -228,4 +350,100 @@ func (a *app) findRelease(ref string) (id, base string, err error) {
 		return "", "", usagef("%q names release #%s (version %s) and release #%s (version %s): give #N or the id",
 			ref, cell(hits[0]["number"]), cell(hits[0]["version"]), cell(hits[1]["number"]), cell(hits[1]["version"]))
 	}
+}
+
+// environmentBody is an activate or rollback body naming an environment
+// by name or id, and the words that say where (" in QA"); with no
+// environment, the default one: an empty body. It runs after findRelease,
+// which resolved the client and the tenant.
+func (a *app) environmentBody(ref string) (map[string]any, string, error) {
+	if ref == "" {
+		return map[string]any{}, "", nil
+	}
+	rec, err := findRecord(a.cli, "/tenants/"+a.tenantID+"/environments", "name", ref)
+	if err != nil {
+		return nil, "", fmt.Errorf("environment %s: %w", ref, err)
+	}
+	return map[string]any{"environment_id": rec.ID}, " in " + nameOf(rec, "name"), nil
+}
+
+type releaseFile struct{ path, content, encoding string }
+
+// releaseDirEntries are what a release directory owns under its root: a
+// new export replaces them whole, so a pipeline dropped from the release
+// leaves no file behind.
+var releaseDirEntries = []string{"release.yaml", "pipelines", "schemas", "api_definitions", "files"}
+
+// writeReleaseDir writes files under dir, replacing the release's own
+// entries there and nothing else. dir must be missing, empty or a release
+// directory already (it holds release.yaml): a pipelines folder of some
+// other directory is not the release's to remove.
+func writeReleaseDir(dir string, files []releaseFile) error {
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	if err := checkReleaseDir(root); err != nil {
+		return err
+	}
+	for _, f := range files {
+		if !releasePath(f.path) {
+			return fmt.Errorf("the install sent a file that is not a release file: %s", f.path)
+		}
+	}
+	for _, entry := range releaseDirEntries {
+		if err := os.RemoveAll(filepath.Join(root, entry)); err != nil {
+			return err
+		}
+	}
+	for _, f := range files {
+		data := []byte(f.content)
+		if f.encoding == "base64" {
+			if data, err = base64.StdEncoding.DecodeString(f.content); err != nil {
+				return fmt.Errorf("%s: %w", f.path, err)
+			}
+		}
+		target := filepath.Join(root, filepath.FromSlash(f.path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(target, data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkReleaseDir refuses a directory that holds a folder a release owns
+// (pipelines, schemas, …) but no release.yaml: those folders belong to
+// something else, and writing the release would remove them.
+func checkReleaseDir(root string) error {
+	if _, err := os.Stat(filepath.Join(root, "release.yaml")); err == nil {
+		return nil
+	}
+	for _, entry := range releaseDirEntries[1:] {
+		if _, err := os.Lstat(filepath.Join(root, entry)); err == nil {
+			return fmt.Errorf("%s holds %s but no release.yaml, so it is not a release directory: export into a new or empty directory", root, entry)
+		}
+	}
+	return nil
+}
+
+// releasePath reports whether path, as the install sent it, names one of
+// the release's own entries (releaseDirEntries) with no step out of it:
+// no empty, "." or ".." segment and no absolute path.
+func releasePath(path string) bool {
+	segments := strings.Split(path, "/")
+	for _, s := range segments {
+		if s == "" || s == "." || s == ".." || strings.ContainsRune(s, '\\') {
+			return false
+		}
+	}
+	for _, entry := range releaseDirEntries {
+		if segments[0] == entry {
+			// release.yaml is a file at the top; the rest are folders.
+			return (entry == "release.yaml") == (len(segments) == 1)
+		}
+	}
+	return false
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/10e-ab/alternera-cli/internal/archive"
 	"github.com/10e-ab/alternera-cli/internal/client"
 )
 
@@ -76,8 +77,8 @@ func (a *app) importCommand() *cobra.Command {
 	var dryRun bool
 	var only, skip []string
 	c := &cobra.Command{
-		Use:   "import FILE",
-		Short: "Import an export archive into the tenant",
+		Use:   "import FILE|DIR",
+		Short: "Import an export archive, or a release directory, into the tenant",
 		Long: `import shows what the archive would change (the install's own preview),
 asks, and applies it. Records are matched by name.
 
@@ -87,10 +88,13 @@ them.
 
 Secret variables need their values: --secrets FILE of KEY=value lines (a
 variable of an environment as env/KEY=value). On a terminal, the CLI asks
-for any that are still missing.`,
+for any that are still missing.
+
+A directory is a release directory (releases export --dir): the CLI packs
+it and the install imports it as a ready release.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			data, err := os.ReadFile(args[0])
+			data, err := archive.ReadFileOrDir(args[0])
 			if err != nil {
 				return usagef("reading %s: %v", args[0], err)
 			}
@@ -106,7 +110,7 @@ for any that are still missing.`,
 			}
 			return a.runImport(data, importOptions{
 				mode: mode, dryRun: dryRun, secrets: secrets, include: include,
-				filename: filepath.Base(args[0]), ask: true,
+				filename: archiveName(args[0]), ask: true,
 			})
 		},
 	}
@@ -440,4 +444,16 @@ func (a *app) showResults(results map[string]any) error {
 		return fmt.Errorf("%d records failed", failed)
 	}
 	return nil
+}
+
+// archiveName is the name an import sends: a directory goes packed, as a
+// ZIP.
+func archiveName(path string) string {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		return filepath.Base(path) + ".zip"
+	}
+	return filepath.Base(path)
 }

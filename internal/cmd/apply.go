@@ -41,10 +41,17 @@ type MemberSpec struct {
 }
 
 type EnvSpec struct {
-	Name        string           `yaml:"name"`
-	Description string           `yaml:"description"`
-	Color       string           `yaml:"color"`
-	Variables   []map[string]any `yaml:"variables"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	Color       string `yaml:"color"`
+	// Source is what the environment's requests run: "releases" (the
+	// release last made live in it) or "saves".
+	Source string `yaml:"source"`
+	// Settings are the environment's setting overrides (retry_policy,
+	// timeout_ms, record_exchange, error_detail, ...); the server reads
+	// them and refuses an unknown key or value.
+	Settings  map[string]any   `yaml:"settings"`
+	Variables []map[string]any `yaml:"variables"`
 }
 
 type ImportSpec struct {
@@ -84,6 +91,8 @@ removed.
         - {email: ops@example.com, role: tenant_admin}
       environments:
         - name: staging
+          source: releases
+          settings: {error_detail: full, timeout_ms: 60000}
           variables:
             - {key: API_URL, value: https://staging.example.com}
             - {key: TOKEN, secret: true, from_env: STAGING_TOKEN}
@@ -299,16 +308,24 @@ func specContents(t TenantSpec) (archive.Contents, map[string]string, []string, 
 		return nil
 	}
 
-	for _, e := range t.Environments {
+	for i, e := range t.Environments {
 		if e.Name == "" {
 			return c, nil, nil, usagef("tenant %s: an environment needs a name", tenantTitle(t))
 		}
-		doc := map[string]any{"name": e.Name}
+		// The list's order is the environments' order: a new one is created
+		// in it, after those the tenant has; one it has keeps its place.
+		doc := map[string]any{"name": e.Name, "position": i + 1}
 		if e.Description != "" {
 			doc["description"] = e.Description
 		}
 		if e.Color != "" {
 			doc["color"] = e.Color
+		}
+		if e.Source != "" {
+			doc["source"] = e.Source
+		}
+		if e.Settings != nil {
+			doc["settings"] = e.Settings
 		}
 		c.Environments = append(c.Environments, doc)
 		for _, v := range e.Variables {
@@ -486,7 +503,7 @@ func (a *app) executeTenant(cl *client.Client, p plannedTenant, dir string) erro
 	}
 
 	for _, imp := range p.spec.Imports {
-		data, err := os.ReadFile(resolve(dir, imp.File))
+		data, err := archive.ReadFileOrDir(resolve(dir, imp.File))
 		if err != nil {
 			return usagef("reading %s: %v", imp.File, err)
 		}
@@ -498,7 +515,7 @@ func (a *app) executeTenant(cl *client.Client, p plannedTenant, dir string) erro
 		}
 		if err := a.runImport(data, importOptions{
 			mode: modeOr(imp.Mode), secrets: secrets, quiet: true,
-			filename: filepath.Base(imp.File),
+			filename: archiveName(resolve(dir, imp.File)),
 		}); err != nil {
 			return fmt.Errorf("import %s: %w", imp.File, err)
 		}

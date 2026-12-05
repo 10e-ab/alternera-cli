@@ -82,8 +82,17 @@ func (f *fakeInstall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"expires_at": "2027-01-01T00:00:00Z", "email": "admin@example.com"})
 	case r.URL.Path == "/api/json/tenants/"+tenantID+"/reverse-sites":
 		data([]map[string]any{{"id": "s1", "type": "reverse_site", "attributes": map[string]any{"name": "api", "hostnames": []string{"api.example.com"}, "enabled": true}}})
+	case r.URL.Path == "/api/json/tenants/"+tenantID+"/environments/reorder":
+		var doc struct {
+			Data map[string]any `json:"data"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		f.writes = append(f.writes, doc.Data)
+		json.NewEncoder(w).Encode(doc.Data["ids"])
 	case r.URL.Path == "/api/json/tenants/"+tenantID+"/environments":
-		data([]map[string]any{{"id": "e1", "type": "environment", "attributes": map[string]any{"name": "staging"}}})
+		data([]map[string]any{
+			{"id": "e1", "type": "environment", "attributes": map[string]any{"name": "staging"}},
+			{"id": "e2", "type": "environment", "attributes": map[string]any{"name": "qa"}}})
 	case r.URL.Path == "/api/json/tenants/"+tenantID+"/variables":
 		data([]map[string]any{{"id": "v1", "type": "variable", "attributes": map[string]any{
 			"key": "TOKEN", "environment_id": "e1", "is_global": false, "is_secret": true,
@@ -108,7 +117,26 @@ func (f *fakeInstall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(422)
 		w.Write([]byte(`{"error":"release control is off"}`))
 	case strings.HasSuffix(r.URL.Path, "/activate"):
+		var doc struct {
+			Data map[string]any `json:"data"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		f.writes = append(f.writes, doc.Data)
 		json.NewEncoder(w).Encode(map[string]any{"id": "r7", "number": 7, "version": "2.1", "state": "active"})
+	case r.URL.Path == "/api/json/tenants/"+tenantID+"/pipeline-releases/environments":
+		json.NewEncoder(w).Encode(map[string]any{"environments": []map[string]any{
+			{"id": "e2", "name": "qa", "source": "releases", "follows_default": false,
+				"release": map[string]any{"id": "r6", "version": "2.0"}, "pipelines": map[string]any{"p1": 2}},
+			{"id": nil, "name": "Live", "source": "default", "follows_default": false,
+				"release": map[string]any{"id": "r3", "version": "1.2"}, "pipelines": map[string]any{"p1": 1}},
+		}})
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/json/tenants/"+tenantID+"/pipeline-releases/"):
+		var doc struct {
+			Data map[string]any `json:"data"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		f.writes = append(f.writes, doc.Data)
+		json.NewEncoder(w).Encode(map[string]any{"id": "r6", "environment": map[string]any{"name": "qa"}})
 	case strings.HasPrefix(r.URL.Path, "/api/json/tenants/"+tenantID+"/pipeline-releases/"):
 		json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/api/json/tenants/"+tenantID+"/pipeline-releases/")})
 	case r.URL.Path == "/api/tenants/"+tenantID+"/members":
@@ -526,5 +554,58 @@ func TestApiKeysListAndGetByNameOrId(t *testing.T) {
 	}
 	if code, out, _ := run("api-keys", "get", "k3"); code != 0 || !strings.Contains(out, "k3") {
 		t.Fatalf("exit %d: %s", code, out)
+	}
+}
+
+func TestReleasesInEnvironments(t *testing.T) {
+	f, run := setup(t)
+	code, _, errOut := run("releases", "activate", "2.0", "--env", "qa", "-y")
+	if code != 0 || !strings.Contains(errOut, "activated release 2.0 in qa") {
+		t.Fatalf("activate: exit %d: %s", code, errOut)
+	}
+	if got := f.writes[len(f.writes)-1]["environment_id"]; got != "e2" {
+		t.Errorf("activate --env sent environment_id %v", got)
+	}
+
+	code, _, errOut = run("releases", "promote", "2.0", "-y")
+	if code != 0 || !strings.Contains(errOut, "release 2.0 is live in qa") {
+		t.Fatalf("promote: exit %d: %s", code, errOut)
+	}
+
+	code, _, errOut = run("releases", "rollback", "#3", "-y")
+	if code != 0 || len(f.writes[len(f.writes)-1]) != 0 {
+		t.Fatalf("rollback without --env: exit %d: %s %v", code, errOut, f.writes)
+	}
+
+	code, _, errOut = run("releases", "rollback", "#3", "--env", "nowhere", "-y")
+	if code == 0 || !strings.Contains(errOut, "environment nowhere") {
+		t.Errorf("unknown environment: exit %d: %s", code, errOut)
+	}
+
+	code, out, errOut := run("releases", "environments")
+	if code != 0 || !strings.Contains(out, "qa") || !strings.Contains(out, "2.0") || !strings.Contains(out, "Live") {
+		t.Errorf("environments: exit %d: %s%s", code, out, errOut)
+	}
+	code, out, _ = run("releases", "environments", "-o", "json")
+	if code != 0 || !strings.Contains(out, `"p1"`) {
+		t.Errorf("environments json keeps the pipelines: %s", out)
+	}
+}
+
+func TestEnvsReorderPutsTheNamedFirst(t *testing.T) {
+	f, run := setup(t)
+	code, out, errOut := run("envs", "reorder", "qa")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	ids, _ := f.writes[len(f.writes)-1]["ids"].([]any)
+	if len(ids) != 2 || ids[0] != "e2" || ids[1] != "e1" {
+		t.Errorf("sent %v", ids)
+	}
+	if strings.Index(out, "qa") > strings.Index(out, "staging") {
+		t.Errorf("printed %q", out)
+	}
+	if code, _, _ := run("envs", "reorder", "qa", "qa"); code != exitUsage {
+		t.Errorf("a name twice: exit %d", code)
 	}
 }
