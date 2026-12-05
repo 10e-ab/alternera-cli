@@ -46,16 +46,20 @@ checksum:
 changelog:
   disable: true
 
+# A tag such as v0.9.0-rc.1 publishes a GitHub pre-release and leaves the
+# tap alone (skip_upload below), so `brew install` never gets a candidate.
 release:
   github:
     owner: 10e-ab
     name: alternera-cli
+  prerelease: auto
 
 # A cask, the form GoReleaser publishes to a tap since `brews` was
 # deprecated. The binaries are not notarised, so the hook clears macOS's
 # quarantine flag on install.
 homebrew_casks:
   - name: alternera
+    skip_upload: auto
     binaries: [alternera]
     homepage: https://github.com/10e-ab/alternera-cli
     description: Command-line client for Alternera's HTTP API
