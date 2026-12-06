@@ -66,7 +66,7 @@ homebrew_casks:
     repository:
       owner: 10e-ab
       name: homebrew-tap
-      token: '{{ envOrDefault "HOMEBREW_TAP_GITHUB_TOKEN" "" }}'
+      token: '{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}'
     commit_author:
       name: 10:e AB release bot
       email: info@10e.se
