@@ -55,8 +55,6 @@ func (r resource) noun() string {
 	return strings.Join(words, " ")
 }
 
-// nameRef is an attribute a file names another record by: field holds its
-// name, which is looked up under path by key and written as field_id.
 // nameRef is an attribute a file may give by name: field holds the name,
 // path and key find the record, and its id is written to id, or to
 // field_id when id is empty.

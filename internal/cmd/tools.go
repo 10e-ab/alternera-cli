@@ -460,6 +460,9 @@ func storeCommands(a *app, r toolResource, c *cobra.Command) {
 // pipelineByName turns a trigger file's "pipeline" (a name) into
 // "pipeline_id" and "client" (a display name) into "as_client_id".
 func pipelineByName(a *app, attrs map[string]any) error {
+	if _, ok := attrs["as_client"]; ok {
+		return usagef(`a trigger file names its client by "client" (its display name) or "as_client_id", not "as_client"`)
+	}
 	return a.resolveRefs([]nameRef{
 		{"pipeline", "/pipelines", "name", ""},
 		{"client", "/clients", "display_name", "as_client_id"},

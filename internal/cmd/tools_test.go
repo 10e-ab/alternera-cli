@@ -59,6 +59,15 @@ func (f *fakeInstall) more(w http.ResponseWriter, r *http.Request) bool {
 		doc.Data["id"] = "c1"
 		w.WriteHeader(201)
 		json.NewEncoder(w).Encode(doc)
+	case r.URL.Path == base+"/proxy-client-certificates" && r.Method == http.MethodPost:
+		var doc struct {
+			Data map[string]any `json:"data"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		f.writes = append(f.writes, doc.Data)
+		doc.Data["id"] = "pc1"
+		w.WriteHeader(201)
+		json.NewEncoder(w).Encode(doc)
 	case r.URL.Path == base+"/server-certificates":
 		data([]map[string]any{{"id": "sc1", "type": "server_certificate", "attributes": map[string]any{"name": "Shop"}}})
 	case r.URL.Path == base+"/reverse-sites/s1" && r.Method == http.MethodPatch:
@@ -201,6 +210,31 @@ func TestTriggerFilesNameThePipelineAndClient(t *testing.T) {
 	in := saved[0].input
 	if in["trigger_id"] != "t1" || in["pipeline_id"] != "p1" || in["as_client_id"] != "u1" || in["pipeline"] != nil || in["client"] != nil {
 		t.Fatalf("input: %+v", in)
+	}
+}
+
+func TestTriggerFilesRefuseAsClient(t *testing.T) {
+	f, run := setup(t)
+	file := writeFile(t, "t.yaml", "name: nightly\npipeline: Nightly\nas_client: Pipelines\ncron: 0 2 * * *\n")
+	code, _, errOut := run("triggers", "save", "-f", file)
+	if code != exitUsage || !strings.Contains(errOut, `"client"`) {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(f.called("save_pipeline_trigger")) != 0 {
+		t.Fatalf("calls: %+v", f.calls)
+	}
+}
+
+func TestProxyClientCertFileNamesItsClient(t *testing.T) {
+	f, run := setup(t)
+	file := writeFile(t, "cert.yaml", "name: partner\nclient: Pipelines\n")
+	code, _, errOut := run("proxy-client-certs", "create", "-f", file)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	got := f.writes[0]["attributes"].(map[string]any)
+	if got["client_id"] != "u1" || got["client"] != nil {
+		t.Fatalf("attributes: %v", got)
 	}
 }
 
