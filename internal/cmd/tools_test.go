@@ -35,8 +35,8 @@ func (f *fakeInstall) more(w http.ResponseWriter, r *http.Request) bool {
 		f.tool(w, r)
 	case r.URL.Path == base+"/pipelines":
 		data([]map[string]any{{"id": "p1", "type": "pipeline", "attributes": map[string]any{"name": "Nightly"}}})
-	case r.URL.Path == base+"/proxy-users":
-		data([]map[string]any{{"id": "u1", "type": "proxy_user", "attributes": map[string]any{"display_name": "Pipelines"}}})
+	case r.URL.Path == base+"/clients":
+		data([]map[string]any{{"id": "u1", "type": "client", "attributes": map[string]any{"display_name": "Pipelines"}}})
 	case r.URL.Path == base+"/upstream-ca-certificates" && r.Method == http.MethodGet:
 		if f.caCerts == nil {
 			data([]map[string]any{})
@@ -187,9 +187,9 @@ func TestSaveCreatesThenUpdatesByName(t *testing.T) {
 	}
 }
 
-func TestTriggerFilesNameThePipelineAndProxyUser(t *testing.T) {
+func TestTriggerFilesNameThePipelineAndClient(t *testing.T) {
 	f, run := setup(t)
-	file := writeFile(t, "t.yaml", "name: nightly\npipeline: Nightly\nproxy_user: Pipelines\ncron: 0 2 * * *\n")
+	file := writeFile(t, "t.yaml", "name: nightly\npipeline: Nightly\nclient: Pipelines\ncron: 0 2 * * *\n")
 	code, _, errOut := run("triggers", "save", "-f", file)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
@@ -199,7 +199,7 @@ func TestTriggerFilesNameThePipelineAndProxyUser(t *testing.T) {
 		t.Fatalf("calls: %+v", f.calls)
 	}
 	in := saved[0].input
-	if in["trigger_id"] != "t1" || in["pipeline_id"] != "p1" || in["proxy_user_id"] != "u1" || in["pipeline"] != nil {
+	if in["trigger_id"] != "t1" || in["pipeline_id"] != "p1" || in["as_client_id"] != "u1" || in["pipeline"] != nil || in["client"] != nil {
 		t.Fatalf("input: %+v", in)
 	}
 }

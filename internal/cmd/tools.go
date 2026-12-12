@@ -103,8 +103,8 @@ null puts a limit back to the tenant's default.`,
 		use: "triggers", aliases: []string{"trigger", "schedules"}, short: "Pipeline triggers: schedules, continuous runs and queue consumers",
 		long: `A trigger runs a pipeline on a cron, an interval, continuously, or once
 per message of a source. A file may name the pipeline by "pipeline" (its
-name) instead of "pipeline_id", and the proxy user its runs act as by
-"proxy_user" (its display name) instead of "proxy_user_id".`,
+name) instead of "pipeline_id", and the client its runs act as by
+"client" (its display name) instead of "as_client_id".`,
 		key: "name", columns: []string{"name", "mode", "cron", "interval_ms", "enabled", "placement"},
 		list: "list_pipeline_triggers", listKey: "triggers", get: "get_pipeline_trigger",
 		create: "save_pipeline_trigger", update: "save_pipeline_trigger", delete: "delete_pipeline_trigger",
@@ -458,11 +458,11 @@ func storeCommands(a *app, r toolResource, c *cobra.Command) {
 }
 
 // pipelineByName turns a trigger file's "pipeline" (a name) into
-// "pipeline_id" and "proxy_user" (a display name) into "proxy_user_id".
+// "pipeline_id" and "client" (a display name) into "as_client_id".
 func pipelineByName(a *app, attrs map[string]any) error {
 	return a.resolveRefs([]nameRef{
-		{"pipeline", "/pipelines", "name"},
-		{"proxy_user", "/proxy-users", "display_name"},
+		{"pipeline", "/pipelines", "name", ""},
+		{"client", "/clients", "display_name", "as_client_id"},
 	}, attrs)
 }
 
