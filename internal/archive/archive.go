@@ -1,4 +1,4 @@
-// Package archive writes the export format's ZIP (format version 17) for
+// Package archive writes the export format's ZIP (format version 20) for
 // what the CLI describes by hand: `apply` and `vars set` hand the install
 // an archive of environments, variables, reverse sites and clients and
 // let its importer match them by name, preview them and write them, so the
@@ -21,7 +21,7 @@ import (
 
 // FormatVersion is the export format this CLI writes. It moves with the
 // server (ExportImport.Format); there is no compatibility across versions.
-const FormatVersion = 17
+const FormatVersion = 20
 
 // Contents is what an archive carries, each document as the server's
 // ExportImport.TenantResources writes it.
