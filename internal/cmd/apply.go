@@ -22,7 +22,7 @@ type Spec struct {
 }
 
 // TenantSpec is one tenant. Environments carry their own variables;
-// `variables` are the global ones. Sites and proxy users are written as
+// `variables` are the global ones. Sites and clients are written as
 // the export writes them (`alternera export` shows the fields).
 type TenantSpec struct {
 	Name         string           `yaml:"name"`
@@ -31,7 +31,7 @@ type TenantSpec struct {
 	Environments []EnvSpec        `yaml:"environments"`
 	Variables    []map[string]any `yaml:"variables"`
 	ReverseSites []map[string]any `yaml:"reverse_sites"`
-	ProxyUsers   []map[string]any `yaml:"proxy_users"`
+	Clients      []map[string]any `yaml:"clients"`
 	Imports      []ImportSpec     `yaml:"import"`
 }
 
@@ -77,7 +77,7 @@ func (a *app) applyCommand() *cobra.Command {
 		Short: "Bring tenants to what a YAML file describes",
 		Long: `apply creates the tenants a file names when they are missing, sets their
 members' roles, and writes their environments, variables, reverse sites and
-proxy users, then imports the archives the file lists. It first shows the
+clients, then imports the archives the file lists. It first shows the
 plan, then asks.
 
 A record is written in the fields the file states: a field it leaves out
@@ -190,7 +190,7 @@ func (a *app) apply(spec Spec, dir string, dryRun bool) error {
 
 func emptyTenant(t TenantSpec) bool {
 	return t.Name == "" && t.Slug == "" && len(t.Members) == 0 && len(t.Environments) == 0 &&
-		len(t.Variables) == 0 && len(t.ReverseSites) == 0 && len(t.ProxyUsers) == 0 && len(t.Imports) == 0
+		len(t.Variables) == 0 && len(t.ReverseSites) == 0 && len(t.Clients) == 0 && len(t.Imports) == 0
 }
 
 func tenantTitle(t TenantSpec) string {
@@ -340,7 +340,7 @@ func specContents(t TenantSpec) (archive.Contents, map[string]string, []string, 
 		}
 	}
 	c.ReverseSites = t.ReverseSites
-	c.ProxyUsers = t.ProxyUsers
+	c.Clients = t.Clients
 	return c, secrets, keep, nil
 }
 
@@ -401,8 +401,8 @@ func (a *app) showPlan(p plannedTenant) bool {
 			for _, d := range p.contents.ReverseSites {
 				fmt.Fprintf(a.stdout, "  create   reverse_site %v\n", d["name"])
 			}
-			for _, d := range p.contents.ProxyUsers {
-				fmt.Fprintf(a.stdout, "  create   proxy_user %v\n", d["display_name"])
+			for _, d := range p.contents.Clients {
+				fmt.Fprintf(a.stdout, "  create   client %v\n", d["display_name"])
 			}
 			changes = true
 		} else {
@@ -457,7 +457,7 @@ func (a *app) previewContents(p plannedTenant) (preview, error) {
 // resourceGroups includes the four groups apply writes.
 func resourceGroups() map[string]bool {
 	include := onlyGroup("environments")
-	for _, g := range []string{"variables", "reverse_sites", "proxy_users"} {
+	for _, g := range []string{"variables", "reverse_sites", "clients"} {
 		include[g] = true
 	}
 	return include

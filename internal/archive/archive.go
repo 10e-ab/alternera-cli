@@ -1,6 +1,6 @@
-// Package archive writes the export format's ZIP (format version 17) for
+// Package archive writes the export format's ZIP (format version 20) for
 // what the CLI describes by hand: `apply` and `vars set` hand the install
-// an archive of environments, variables, reverse sites and proxy users and
+// an archive of environments, variables, reverse sites and clients and
 // let its importer match them by name, preview them and write them, so the
 // CLI holds no second copy of those rules.
 package archive
@@ -21,7 +21,7 @@ import (
 
 // FormatVersion is the export format this CLI writes. It moves with the
 // server (ExportImport.Format); there is no compatibility across versions.
-const FormatVersion = 17
+const FormatVersion = 20
 
 // Contents is what an archive carries, each document as the server's
 // ExportImport.TenantResources writes it.
@@ -29,12 +29,12 @@ type Contents struct {
 	Environments []map[string]any
 	Variables    []map[string]any
 	ReverseSites []map[string]any
-	ProxyUsers   []map[string]any
+	Clients      []map[string]any
 }
 
 // Empty reports whether there is nothing to import.
 func (c Contents) Empty() bool {
-	return len(c.Environments)+len(c.Variables)+len(c.ReverseSites)+len(c.ProxyUsers) == 0
+	return len(c.Environments)+len(c.Variables)+len(c.ReverseSites)+len(c.Clients) == 0
 }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
@@ -54,7 +54,7 @@ func Build(c Contents, source string) ([]byte, error) {
 			"environments":  len(c.Environments),
 			"variables":     len(c.Variables),
 			"reverse_sites": len(c.ReverseSites),
-			"proxy_users":   len(c.ProxyUsers),
+			"clients":       len(c.Clients),
 		},
 	}
 	if err := put(w, "meta.yaml", meta); err != nil {
@@ -76,7 +76,7 @@ func Build(c Contents, source string) ([]byte, error) {
 			return env + "__" + str(d["key"])
 		}},
 		{"reverse_sites", c.ReverseSites, func(d map[string]any) string { return str(d["name"]) }},
-		{"proxy_users", c.ProxyUsers, func(d map[string]any) string { return str(d["display_name"]) }},
+		{"clients", c.Clients, func(d map[string]any) string { return str(d["display_name"]) }},
 	}
 	for _, g := range groups {
 		for _, doc := range g.docs {

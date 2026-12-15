@@ -55,9 +55,10 @@ func (r resource) noun() string {
 	return strings.Join(words, " ")
 }
 
-// nameRef is an attribute a file names another record by: field holds its
-// name, which is looked up under path by key and written as field_id.
-type nameRef struct{ field, path, key string }
+// nameRef is an attribute a file may give by name: field holds the name,
+// path and key find the record, and its id is written to id, or to
+// field_id when id is empty.
+type nameRef struct{ field, path, key, id string }
 
 var resources = []resource{
 	{
@@ -65,7 +66,7 @@ var resources = []resource{
 		path: "/reverse-sites", typ: "reverse_site", key: "name",
 		columns: []string{"name", "hostnames", "enabled", "upstream_scheme", "upstream_host", "upstream_port"},
 		create:  true, update: true, toggles: []string{"enable", "disable"},
-		refs: []nameRef{{"server_certificate", "/server-certificates", "name"}},
+		refs: []nameRef{{"server_certificate", "/server-certificates", "name", ""}},
 	},
 	{
 		use: "envs", aliases: []string{"env", "environments"}, short: "Environments",
@@ -74,8 +75,8 @@ var resources = []resource{
 		create:  true, update: true,
 	},
 	{
-		use: "proxy-users", aliases: []string{"proxy-user"}, short: "Proxy users",
-		path: "/proxy-users", typ: "proxy_user", key: "display_name",
+		use: "clients", aliases: []string{"client"}, short: "Clients",
+		path: "/clients", typ: "client", key: "display_name",
 		columns: []string{"display_name", "username", "active", "auth_methods"},
 		create:  true, update: true, tenantInAttrs: true,
 	},
@@ -116,12 +117,12 @@ var resources = []resource{
 	},
 	{
 		use: "proxy-client-certs", aliases: []string{"proxy-client-cert", "proxy-client-certificates"},
-		short: "Client certificates callers sign in to the proxy with",
+		short: "Client certificates clients sign in to the proxy with",
 		path:  "/proxy-client-certificates", typ: "proxy_client_certificate", key: "name",
-		columns: []string{"name", "proxy_user_id", "active", "valid_until"},
+		columns: []string{"name", "client_id", "active", "valid_until"},
 		create:  true, update: true, toggles: []string{"activate", "deactivate"},
 		fixedOnSave: certificateFields,
-		refs:        []nameRef{{"proxy_user", "/proxy-users", "display_name"}},
+		refs:        []nameRef{{"client", "/clients", "display_name", ""}},
 	},
 	{
 		use: "tests", aliases: []string{"test"}, short: "Tests",
@@ -189,7 +190,7 @@ func (a *app) resourceCommand(r resource) *cobra.Command {
 		fmt.Fprintf(a.stderr, "created %s %s\n", r.noun(), nameOf(rec, r.key))
 		out := flat(rec)
 		for k, v := range meta {
-			// A proxy user's generated password, shown this once.
+			// A client's generated password, shown this once.
 			out[k] = v
 		}
 		return a.printOne(out)
@@ -449,7 +450,11 @@ func (a *app) resolveRefs(refs []nameRef, attrs map[string]any) error {
 			return fmt.Errorf("%s %q: %w", strings.ReplaceAll(ref.field, "_", " "), name, err)
 		}
 		delete(attrs, ref.field)
-		attrs[ref.field+"_id"] = rec.ID
+		id := ref.id
+		if id == "" {
+			id = ref.field + "_id"
+		}
+		attrs[id] = rec.ID
 	}
 	return nil
 }

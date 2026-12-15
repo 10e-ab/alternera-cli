@@ -23,8 +23,8 @@ func (a *app) exportCommand() *cobra.Command {
 		Short: "Write the tenant's configuration to a ZIP archive",
 		Long: `export writes everything the tenant's configuration holds to one archive:
 tests, pipelines, recipes, schemas, API definitions, settings, environments,
-variables, reverse sites and proxy users. Secret variables travel without
-their values, proxy users without their credentials.`,
+variables, reverse sites and clients. Secret variables travel without
+their values, clients without their credentials.`,
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			base, cl, err := a.tenantPath("")
@@ -69,7 +69,7 @@ type importOptions struct {
 
 var importGroups = []string{
 	"tests", "pipelines", "settings", "recipes", "schemas", "api_definitions",
-	"environments", "variables", "reverse_sites", "proxy_users",
+	"environments", "variables", "reverse_sites", "clients",
 }
 
 func (a *app) importCommand() *cobra.Command {
