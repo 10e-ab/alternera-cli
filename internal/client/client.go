@@ -197,13 +197,22 @@ func (c *Client) jsonAPI(method, path string, in any) (document, error) {
 // List reads every record of a JSON:API index, page by page, with
 // `filter` as filter[key]=value.
 func (c *Client) List(path string, filter map[string]string) ([]Resource, error) {
+	q := url.Values{}
+	for k, v := range filter {
+		q.Set("filter["+k+"]", v)
+	}
+	return c.ListQuery(path, q)
+}
+
+// ListQuery reads every record of a JSON:API index, page by page, with
+// the query parameters `q` (updated_since).
+func (c *Client) ListQuery(path string, q url.Values) ([]Resource, error) {
 	const limit = 500
+	if q == nil {
+		q = url.Values{}
+	}
 	var all []Resource
 	for offset := 0; ; offset += limit {
-		q := url.Values{}
-		for k, v := range filter {
-			q.Set("filter["+k+"]", v)
-		}
 		q.Set("page[limit]", fmt.Sprint(limit))
 		q.Set("page[offset]", fmt.Sprint(offset))
 		doc, err := c.jsonAPI(http.MethodGet, path+"?"+q.Encode(), nil)
@@ -288,9 +297,9 @@ func (c *Client) PlainJSONAPI(method, path string, in map[string]any, out any) e
 
 // Tool calls one of the install's MCP tools with the API key, as an
 // assistant would, and decodes its JSON answer into `out` (ignored when
-// nil). Settings with no JSON:API route (auth profiles, trusted issuers,
-// stores, triggers, API definition imports and releases, tenant settings)
-// are reached this way, through the same checks the tool applies for an
+// nil). Auth profiles, trusted issuers, stores, triggers, tenant settings,
+// and API definition imports and releases are reached this way, through the
+// same checks the tool applies for an
 // assistant. `args` nil calls a tool that takes no input; otherwise they
 // go as its `input`. No MCP session is opened: a call stands alone, so it
 // works through a load balancer, and it acts in the key's tenant (a

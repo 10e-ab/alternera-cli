@@ -6,8 +6,10 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
@@ -41,6 +43,8 @@ type resource struct {
 	// refs are attributes a file may give by name instead of id
 	// (server_certificate: Shop for server_certificate_id).
 	refs []nameRef
+	// since: the collection takes updated_since.
+	since bool
 }
 
 // noun is the record's type as messages say it: "server certificate"
@@ -65,6 +69,7 @@ var resources = []resource{
 		use: "sites", aliases: []string{"site", "reverse-sites"}, short: "Reverse sites",
 		path: "/reverse-sites", typ: "reverse_site", key: "name",
 		columns: []string{"name", "hostnames", "enabled", "upstream_scheme", "upstream_host", "upstream_port"},
+		since:   true,
 		create:  true, update: true, toggles: []string{"enable", "disable"},
 		refs: []nameRef{{"server_certificate", "/server-certificates", "name", ""}},
 	},
@@ -72,23 +77,27 @@ var resources = []resource{
 		use: "envs", aliases: []string{"env", "environments"}, short: "Environments",
 		path: "/environments", typ: "environment", key: "name",
 		columns: []string{"position", "name", "source", "color", "description"},
+		since:   true,
 		create:  true, update: true,
 	},
 	{
 		use: "clients", aliases: []string{"client"}, short: "Clients",
 		path: "/clients", typ: "client", key: "display_name",
 		columns: []string{"display_name", "username", "active", "auth_methods"},
+		since:   true,
 		create:  true, update: true, tenantInAttrs: true,
 	},
 	{
-		use: "apis", aliases: []string{"api", "api-definitions"}, short: "API definitions (import them with `alternera import`)",
+		use: "apis", aliases: []string{"api", "api-definitions"}, short: "API definitions",
 		path: "/api-definitions", typ: "api_definition", key: "name",
 		columns: []string{"name", "namespace", "base_path", "revision"},
+		since:   true,
 	},
 	{
 		use: "pipelines", aliases: []string{"pipeline"}, short: "Pipelines",
 		path: "/pipelines", typ: "pipeline", key: "name",
 		columns: []string{"name", "enabled", "description"},
+		since:   true,
 		create:  true, update: true, tenantInAttrs: true,
 	},
 	{
@@ -128,6 +137,7 @@ var resources = []resource{
 		use: "tests", aliases: []string{"test"}, short: "Tests",
 		path: "/tests", typ: "test", key: "name",
 		columns: []string{"name", "type", "enabled", "host_pattern"},
+		since:   true,
 		create:  true, update: true, tenantInAttrs: true,
 	},
 }
@@ -135,21 +145,30 @@ var resources = []resource{
 func (a *app) resourceCommand(r resource) *cobra.Command {
 	c := &cobra.Command{Use: r.use, Aliases: r.aliases, Short: r.short}
 
-	c.AddCommand(&cobra.Command{
+	var since sinceFlag
+	list := &cobra.Command{
 		Use: "list", Aliases: []string{"ls"}, Short: "List them",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
+			q, err := since.query()
+			if err != nil {
+				return err
+			}
 			base, cl, err := a.tenantPath(r.path)
 			if err != nil {
 				return err
 			}
-			rows, err := cl.List(base, nil)
+			rows, err := cl.ListQuery(base, q)
 			if err != nil {
 				return err
 			}
-			return a.print(flatten(rows), r.columns)
+			return a.print(flatten(rows), append([]string{"id"}, r.columns...))
 		},
-	})
+	}
+	if r.since {
+		since.flag(list)
+	}
+	c.AddCommand(list)
 
 	c.AddCommand(&cobra.Command{
 		Use: "get NAME", Short: "Show one, by name or id",
@@ -159,7 +178,7 @@ func (a *app) resourceCommand(r resource) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			rec, err := findRecord(cl, base, r.key, args[0])
+			rec, err := findRecordBy(cl, base, r.key, args[0], true)
 			if err != nil {
 				return err
 			}
@@ -339,7 +358,36 @@ fixed after create, such as a certificate, is then left out).`,
 			return nil
 		},
 	})
+	if k, ok := transferKindOf(r.use); ok {
+		a.transferCommands(c, k)
+	}
 	return c
+}
+
+// sinceFlag is --updated-since on the lists that take it.
+type sinceFlag struct{ value string }
+
+func (s *sinceFlag) flag(c *cobra.Command) {
+	c.Flags().StringVar(&s.value, "updated-since", "",
+		"only those changed at or after this time (2026-12-24T08:00:00Z), or this long ago (24h)")
+}
+
+// query is the list's query: updated_since when the flag is given.
+func (s *sinceFlag) query() (url.Values, error) {
+	q := url.Values{}
+	if s.value == "" {
+		return q, nil
+	}
+	at, err := time.Parse(time.RFC3339Nano, s.value)
+	if err != nil {
+		ago, durErr := time.ParseDuration(s.value)
+		if durErr != nil || ago < 0 {
+			return nil, usagef("--updated-since takes a time with its zone (2026-12-24T08:00:00Z) or a duration (24h), not %q", s.value)
+		}
+		at = time.Now().Add(-ago)
+	}
+	q.Set("updated_since", at.UTC().Format(time.RFC3339Nano))
+	return q, nil
 }
 
 // tenantPath is /tenants/<id><path> for the resolved tenant.
@@ -358,8 +406,36 @@ func orAborted(err error) error {
 	return usagef("aborted")
 }
 
+// matching are the rows one of whose names is ref. With anyCase, and none
+// spelled exactly so, those that differ only in case: how the install reads
+// a name when it exports a record. What writes or deletes asks for the
+// exact name.
+func matching[T any](rows []T, ref string, anyCase bool, names func(T) []string) []T {
+	var exact, folded []T
+	for _, row := range rows {
+		for _, name := range names(row) {
+			if name == ref {
+				exact = append(exact, row)
+				break
+			}
+			if strings.EqualFold(name, ref) {
+				folded = append(folded, row)
+				break
+			}
+		}
+	}
+	if len(exact) > 0 || !anyCase {
+		return exact
+	}
+	return folded
+}
+
 // findRecord finds a record by id, else by its key attribute.
 func findRecord(c *client.Client, base, key, ref string) (client.Resource, error) {
+	return findRecordBy(c, base, key, ref, false)
+}
+
+func findRecordBy(c *client.Client, base, key, ref string, anyCase bool) (client.Resource, error) {
 	if uuidRE.MatchString(ref) {
 		return c.Get(base + "/" + strings.ToLower(ref))
 	}
@@ -367,12 +443,9 @@ func findRecord(c *client.Client, base, key, ref string) (client.Resource, error
 	if err != nil {
 		return client.Resource{}, err
 	}
-	var found []client.Resource
-	for _, r := range rows {
-		if fmt.Sprint(r.Attributes[key]) == ref {
-			found = append(found, r)
-		}
-	}
+	found := matching(rows, ref, anyCase, func(r client.Resource) []string {
+		return []string{fmt.Sprint(r.Attributes[key])}
+	})
 	switch len(found) {
 	case 1:
 		return found[0], nil
