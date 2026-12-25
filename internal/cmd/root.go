@@ -132,9 +132,16 @@ func (a *app) rootCommand() *cobra.Command {
 remotely: export a tenant's configuration and import it elsewhere, script a
 setup with apply, and work with tenants, sites, users, environments,
 variables, certificates, auth profiles, trusted issuers, stores, triggers,
-API definitions and their releases, pipelines, tests and tenant settings.
-Every kind has list and get; save -f creates or changes one by name, so a
-setup script is safe to run again.
+API definitions and their releases, pipelines, recipes, schemas, tests,
+specs, requests, tasks, systems, people, usage plans and tenant settings.
+
+Every kind has list and get, which take an id or a name. The kinds that move
+one record at a time (pipelines, tests, recipes, schemas, apis, specs,
+requests, systems, people) have export NAME and import FILE as well. Where a
+kind has save -f, it creates or changes one by name, so a setup script is
+safe to run again. The lists of what a tenant holds take --updated-since,
+for a script that keeps another install in step. call reaches the rest of
+the API.
 
 Start with:
   alternera context add local --url http://localhost:4000
@@ -161,6 +168,7 @@ Start with:
 		a.importCommand(),
 		a.applyCommand(),
 		a.settingsCommand(),
+		a.callCommand(),
 	)
 	for _, r := range resources {
 		c := a.resourceCommand(r)

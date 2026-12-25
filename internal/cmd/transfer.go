@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,15 +20,58 @@ import (
 
 func (a *app) exportCommand() *cobra.Command {
 	var outFile string
+	var noLinked, noValues, settings bool
+	var groups, sections []string
+	picks := map[string]*[]string{}
 	c := &cobra.Command{
 		Use:   "export",
-		Short: "Write the tenant's configuration to a ZIP archive",
-		Long: `export writes everything the tenant's configuration holds to one archive:
-tests, pipelines, recipes, schemas, API definitions, settings, environments,
-variables, reverse sites and clients. Secret variables travel without
-their values, clients without their credentials.`,
+		Short: "Write the tenant's configuration, or chosen records of it, to a ZIP archive",
+		Long: `export writes everything the tenant holds to one archive, as Export all in
+the web application does: configuration, requests with their tasks and
+conversations, specs, systems, people and alerts. Secret variables travel
+without their values, clients without their credentials.
+
+With --pipeline, --spec, --request and the like it writes only those records,
+each named by its name or id (repeat the flag for more), and --group and
+--settings add a whole group of the rest. A chosen pipeline brings the
+pipelines it calls, and a chosen request the pipelines it links to;
+--no-linked leaves them out.
+
+One record on its own is written by its kind: alternera pipelines export NAME.`,
+		Example: `  alternera export -O acme.zip
+  alternera export --spec "Sales quotations" --pipeline orders-to-erp --group environments
+  alternera export --request 0198c1f2-6f0e-7b1a-9d53-0d8f7a1f0c11 -O request.zip`,
 		Args: cobra.NoArgs,
-		RunE: func(*cobra.Command, []string) error {
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			body := map[string]any{}
+			for key, refs := range picks {
+				if len(*refs) > 0 {
+					body[key] = *refs
+				}
+			}
+			if len(groups) > 0 {
+				body["groups"] = groups
+			}
+			switch {
+			case settings:
+				body["settings"] = true
+			case len(sections) > 0:
+				body["settings"] = sections
+			}
+			chosen := len(body) > 0
+			if !chosen && (noLinked || noValues) {
+				return usagef("--no-linked and --no-variable-values go with chosen records: name some, with --pipeline and the like")
+			}
+			if noLinked {
+				body["linked_pipelines"] = false
+			}
+			if noValues {
+				body["variable_values"] = false
+			}
+
+			if chosen {
+				return a.exportSelection(body, outFile, "alternera-export")
+			}
 			base, cl, err := a.tenantPath("")
 			if err != nil {
 				return err
@@ -35,22 +80,57 @@ their values, clients without their credentials.`,
 			if err != nil {
 				return err
 			}
-			if outFile == "" {
-				outFile = fmt.Sprintf("alternera-export-%s.zip", time.Now().Format("20060102-150405"))
-			}
-			if outFile == "-" {
-				_, err = a.stdout.Write(data)
-				return err
-			}
-			if err := os.WriteFile(outFile, data, 0o600); err != nil {
-				return err
-			}
-			fmt.Fprintf(a.stderr, "wrote %s (%d bytes)\n", outFile, len(data))
-			return nil
+			return a.writeExport(data, outFile, stamped("alternera-export")+".zip")
 		},
 	}
 	c.Flags().StringVarP(&outFile, "out", "O", "", "file to write (- for stdout; default: alternera-export-<time>.zip)")
+	for _, k := range transferKinds {
+		refs := new([]string)
+		picks[k.selection] = refs
+		c.Flags().StringArrayVar(refs, k.flag, nil, "export this "+k.noun+", by name or id (repeatable)")
+	}
+	c.Flags().StringArrayVar(&groups, "group", nil, "export this group whole: environments, variables, clients, … (repeatable; an unknown one lists them)")
+	c.Flags().BoolVar(&settings, "settings", false, "export the tenant's settings")
+	c.Flags().StringArrayVar(&sections, "settings-section", nil, "export this section of the settings (repeatable; an unknown one lists them)")
+	c.Flags().BoolVar(&noLinked, "no-linked", false, "leave out the pipelines the chosen ones call and the requests link to")
+	c.Flags().BoolVar(&noValues, "no-variable-values", false, "leave out the values of the plain variables the pipelines need")
 	return c
+}
+
+// exportSelection writes the archive of what body picks.
+func (a *app) exportSelection(body map[string]any, outFile, name string) error {
+	base, cl, err := a.tenantPath("")
+	if err != nil {
+		return err
+	}
+	in, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	data, err := cl.Do("POST", "/api"+base+"/export/selection", bytes.NewReader(in), "application/json", "*/*")
+	if err != nil {
+		return err
+	}
+	return a.writeExport(data, outFile, stamped(name)+".zip")
+}
+
+func stamped(name string) string { return name + "-" + time.Now().Format("20060102-150405") }
+
+// writeExport writes an export to outFile, - for stdout, or to fallback.
+// Only this user may read the file: a request's documents are in it.
+func (a *app) writeExport(data []byte, outFile, fallback string) error {
+	if outFile == "-" {
+		_, err := a.stdout.Write(data)
+		return err
+	}
+	if outFile == "" {
+		outFile = fallback
+	}
+	if err := os.WriteFile(outFile, data, 0o600); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.stderr, "wrote %s (%d bytes)\n", outFile, len(data))
+	return nil
 }
 
 // importOptions is how an archive is imported.
@@ -58,7 +138,9 @@ type importOptions struct {
 	mode     string
 	dryRun   bool
 	secrets  map[string]string
-	include  map[string]bool // include_<group> → false leaves the group out
+	only     []string        // the groups to import; none: whatever the file holds
+	skip     []string        // the groups to leave out
+	include  map[string]bool // what only and skip come to (runImport fills it in)
 	filename string
 	// ask fills in missing secrets on a terminal.
 	ask bool
@@ -67,24 +149,21 @@ type importOptions struct {
 	quiet bool
 }
 
-var importGroups = []string{
-	"tests", "pipelines", "settings", "recipes", "schemas", "api_definitions",
-	"environments", "variables", "reverse_sites", "clients",
-}
-
 func (a *app) importCommand() *cobra.Command {
-	var mode, secretsFile string
-	var dryRun bool
-	var only, skip []string
+	var in importInput
+	var listGroups bool
 	c := &cobra.Command{
 		Use:   "import FILE|DIR",
-		Short: "Import an export archive, or a release directory, into the tenant",
-		Long: `import shows what the archive would change (the install's own preview),
+		Short: "Import an export (an archive or one record's file), or a release directory, into the tenant",
+		Long: `import shows what the file would change (the install's own preview),
 asks, and applies it. Records are matched by name.
 
 Modes: create_only (default) skips what the tenant has; update_existing
 writes what the file states into matching records; overwrite_all replaces
 them.
+
+--only and --skip name groups of the file; --groups lists the ones the
+install takes.
 
 Secret variables need their values: --secrets FILE of KEY=value lines (a
 variable of an environment as env/KEY=value). On a terminal, the CLI asks
@@ -92,49 +171,105 @@ for any that are still missing.
 
 A directory is a release directory (releases export --dir): the CLI packs
 it and the install imports it as a ready release.`,
-		Args: cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
-			data, err := archive.ReadFileOrDir(args[0])
-			if err != nil {
-				return usagef("reading %s: %v", args[0], err)
+		Args: func(cmd *cobra.Command, args []string) error {
+			if listGroups {
+				return cobra.NoArgs(cmd, args)
 			}
-			secrets := map[string]string{}
-			if secretsFile != "" {
-				if secrets, err = readSecrets(secretsFile); err != nil {
+			return cobra.ExactArgs(1)(cmd, args)
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			if listGroups {
+				groups, err := a.importGroups()
+				if err != nil {
 					return err
 				}
+				rows := make([]map[string]any, len(groups))
+				for i, g := range groups {
+					rows[i] = map[string]any{"group": g}
+				}
+				return a.print(rows, []string{"group"})
 			}
-			include, err := includeFlags(only, skip)
-			if err != nil {
-				return err
-			}
-			return a.runImport(data, importOptions{
-				mode: mode, dryRun: dryRun, secrets: secrets, include: include,
-				filename: archiveName(args[0]), ask: true,
-			})
+			return a.importFile(args[0], in)
 		},
 	}
-	c.Flags().StringVar(&mode, "mode", "create_only", "create_only, update_existing or overwrite_all")
-	c.Flags().StringVar(&secretsFile, "secrets", "", "file of KEY=value lines for the secret variables")
-	c.Flags().BoolVar(&dryRun, "dry-run", false, "show the preview and stop")
-	c.Flags().StringSliceVar(&only, "only", nil, "import only these groups ("+strings.Join(importGroups, ", ")+")")
-	c.Flags().StringSliceVar(&skip, "skip", nil, "leave these groups out")
+	in.flags(c)
+	c.Flags().BoolVar(&listGroups, "groups", false, "list the groups --only and --skip take, and stop")
+	c.Flags().StringSliceVar(&in.only, "only", nil, "import only these groups")
+	c.Flags().StringSliceVar(&in.skip, "skip", nil, "leave these groups out")
 	return c
 }
 
-func includeFlags(only, skip []string) (map[string]bool, error) {
+// importInput is an import command's flags.
+type importInput struct {
+	mode, secretsFile string
+	dryRun            bool
+	only, skip        []string
+}
+
+func (in *importInput) flags(c *cobra.Command) {
+	c.Flags().StringVar(&in.mode, "mode", "create_only", "create_only, update_existing or overwrite_all")
+	c.Flags().StringVar(&in.secretsFile, "secrets", "", "file of KEY=value lines for the secret variables")
+	c.Flags().BoolVar(&in.dryRun, "dry-run", false, "show the preview and stop")
+}
+
+func (a *app) importFile(path string, in importInput) error {
+	var data []byte
+	var err error
+	name := "stdin"
+	if path == "-" {
+		data, err = io.ReadAll(a.stdin)
+	} else {
+		name = archiveName(path)
+		data, err = archive.ReadFileOrDir(path)
+	}
+	if err != nil {
+		return usagef("reading %s: %v", path, err)
+	}
+	secrets := map[string]string{}
+	if in.secretsFile != "" {
+		if secrets, err = readSecrets(in.secretsFile); err != nil {
+			return err
+		}
+	}
+	return a.runImport(data, importOptions{
+		mode: in.mode, dryRun: in.dryRun, secrets: secrets, only: in.only, skip: in.skip,
+		filename: name, ask: true,
+	})
+}
+
+// importGroups asks the install which groups an import can leave out: a
+// list of the CLI's own fell behind it once, and what --skip named was
+// imported.
+func (a *app) importGroups() ([]string, error) {
+	base, cl, err := a.tenantPath("")
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		Data struct {
+			Groups []string `json:"groups"`
+		} `json:"data"`
+	}
+	if err := cl.JSON("GET", "/api"+base+"/import/groups", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Data.Groups, nil
+}
+
+// includeFlags is what --only and --skip come to for the install's groups.
+func includeFlags(groups, only, skip []string) (map[string]bool, error) {
 	known := map[string]bool{}
-	for _, g := range importGroups {
+	for _, g := range groups {
 		known[g] = true
 	}
 	include := map[string]bool{}
 	for _, g := range append(append([]string{}, only...), skip...) {
 		if !known[g] {
-			return nil, usagef("unknown group %q: use %s", g, strings.Join(importGroups, ", "))
+			return nil, usagef("unknown group %q: use %s", g, strings.Join(groups, ", "))
 		}
 	}
 	if len(only) > 0 {
-		for _, g := range importGroups {
+		for _, g := range groups {
 			include[g] = false
 		}
 		for _, g := range only {
@@ -195,6 +330,16 @@ func (a *app) runImport(data []byte, o importOptions) error {
 	}
 	if o.secrets == nil {
 		o.secrets = map[string]string{}
+	}
+
+	if len(o.only)+len(o.skip) > 0 {
+		groups, err := a.importGroups()
+		if err != nil {
+			return err
+		}
+		if o.include, err = includeFlags(groups, o.only, o.skip); err != nil {
+			return err
+		}
 	}
 
 	p, err := a.validate(cl, base, data, o)

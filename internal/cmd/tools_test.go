@@ -10,15 +10,24 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 )
+
+// routeCall is a request to an operation's route (toolResource.routes).
+type routeCall struct {
+	call string // "PATCH /systems/sy1", the path as sent
+	body map[string]any
+}
 
 type toolCall struct {
 	name  string
@@ -33,7 +42,43 @@ func (f *fakeInstall) more(w http.ResponseWriter, r *http.Request) bool {
 	switch {
 	case r.URL.Path == "/mcp":
 		f.tool(w, r)
+	case strings.HasSuffix(r.URL.Path, "/import/groups"):
+		data(map[string]any{"groups": f.groups})
+	case strings.HasSuffix(r.URL.Path, "/export/selection"):
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		f.writes = append(f.writes, body)
+		w.Write([]byte("PK-selection"))
+	case strings.HasPrefix(r.URL.Path, "/api/tenants/") && strings.HasSuffix(r.URL.Path, "/export"):
+		w.Write([]byte("one: " + r.URL.EscapedPath() + "\n"))
+	case r.URL.Path == base+"/api-definitions":
+		data([]map[string]any{{"id": "ad1", "type": "api_definition", "attributes": map[string]any{"name": "Quotations API"}}})
+	case r.URL.Path == base+"/tests":
+		data([]map[string]any{{"id": "te1", "type": "test", "attributes": map[string]any{"name": "Orders mock"}}})
+	case r.Method == http.MethodGet && records[strings.TrimPrefix(r.URL.Path, base)] != nil:
+		f.queries = append(f.queries, r.URL.Query())
+		data([]map[string]any{records[strings.TrimPrefix(r.URL.Path, base)]})
+	case r.URL.Path == base+"/tasks/ta1/finish":
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		f.writes = append(f.writes, body)
+		w.WriteHeader(201)
+		json.NewEncoder(w).Encode(map[string]any{"state": "done"})
+	case r.URL.Path == base+"/usage-plans" && r.Method == http.MethodGet:
+		json.NewEncoder(w).Encode(map[string]any{"usage_plans": []any{map[string]any{"id": "up1", "name": "Basic"}}})
+	case operation.MatchString(r.URL.Path):
+		var doc struct {
+			Data map[string]any `json:"data"`
+		}
+		json.NewDecoder(r.Body).Decode(&doc)
+		path := strings.TrimPrefix(r.URL.RequestURI(), base)
+		f.routes = append(f.routes, routeCall{r.Method + " " + path, doc.Data})
+		if r.Method == http.MethodPost {
+			w.WriteHeader(201)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"ok": path})
 	case r.URL.Path == base+"/pipelines":
+		f.queries = append(f.queries, r.URL.Query())
 		data([]map[string]any{{"id": "p1", "type": "pipeline", "attributes": map[string]any{"name": "Nightly"}}})
 	case r.URL.Path == base+"/clients":
 		data([]map[string]any{{"id": "u1", "type": "client", "attributes": map[string]any{"display_name": "Pipelines"}}})
@@ -83,6 +128,23 @@ func (f *fakeInstall) more(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	return true
+}
+
+var operation = regexp.MustCompile(`/(recipes|schemas|specs|requests|tasks|systems|people|usage-plans)(/.*)?$`)
+
+func record(id, typ string, attrs map[string]any) map[string]any {
+	return map[string]any{"id": id, "type": typ, "attributes": attrs}
+}
+
+// records is the one record of each collection a toolResource lists.
+var records = map[string]map[string]any{
+	"/recipes":  record("rc1", "recipe", map[string]any{"slug": "retry", "title": "Retry"}),
+	"/schemas":  record("sh1", "schema", map[string]any{"name": "shop/Order"}),
+	"/specs":    record("sp1", "spec", map[string]any{"name": "Sales quotations"}),
+	"/requests": record("rq1", "request", map[string]any{"title": "Orders to ERP"}),
+	"/tasks":    record("ta1", "task", map[string]any{"title": "Map the fields"}),
+	"/systems":  record("sy1", "system", map[string]any{"key": "erp", "name": "The ERP"}),
+	"/people":   record("pe1", "person", map[string]any{"name": "Sam Cole"}),
 }
 
 func (f *fakeInstall) tool(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +319,7 @@ func TestSettingsSetCallsTheGroupsTool(t *testing.T) {
 func TestAPIImportSetsTheHostsOfAnExistingDefinition(t *testing.T) {
 	f, run := setup(t)
 	spec := writeFile(t, "api.yaml", "openapi: 3.1.0\n")
-	code, _, errOut := run("apis", "import", "Orders", "-f", spec, "--host", "api.example.com", "--namespace", "orders")
+	code, _, errOut := run("apis", "import-openapi", "Orders", "-f", spec, "--host", "api.example.com", "--namespace", "orders")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
@@ -435,5 +497,122 @@ func TestResourceNounReadsAsWords(t *testing.T) {
 	r := resource{typ: "upstream_ca_certificate"}
 	if got := r.noun(); got != "upstream CA certificate" {
 		t.Fatalf("noun = %q", got)
+	}
+}
+
+func TestListsTakeUpdatedSince(t *testing.T) {
+	for _, use := range []string{"pipelines", "specs", "requests", "systems", "people", "schemas", "recipes", "tasks"} {
+		f, run := setup(t)
+		code, _, errOut := run(use, "list", "--updated-since", "2026-12-24T09:00:00+01:00")
+		if code != 0 || len(f.queries) != 1 || f.queries[0].Get("updated_since") != "2026-12-24T08:00:00Z" {
+			t.Fatalf("%s: exit %d: %s, %v", use, code, errOut, f.queries)
+		}
+		if code, _, errOut = run(use, "list", "--updated-since", "24h"); code != 0 {
+			t.Fatalf("%s: exit %d: %s", use, code, errOut)
+		}
+		ago, err := time.Parse(time.RFC3339Nano, f.queries[1].Get("updated_since"))
+		if d := time.Since(ago); err != nil || d < 24*time.Hour || d > 24*time.Hour+time.Minute {
+			t.Fatalf("%s: %v ago, %v", use, d, err)
+		}
+		if code, _, errOut = run(use, "list", "--updated-since", "yesterday"); code != exitUsage || len(f.queries) != 2 {
+			t.Fatalf("%s: exit %d: %s", use, code, errOut)
+		}
+	}
+}
+
+func TestSavingASystemThatExistsLeavesItsEndpoints(t *testing.T) {
+	f, run := setup(t)
+	file := writeFile(t, "erp.yaml", "key: erp\nname: The ERP\nendpoints: [erp.example.com]\n")
+	if code, _, errOut := run("systems", "save", "-f", file); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if len(f.routes) != 1 || f.routes[0].call != "PATCH /systems/sy1" || f.routes[0].body["endpoints"] != nil {
+		t.Fatalf("calls: %+v", f.routes)
+	}
+	other := writeFile(t, "crm.yaml", "key: crm\nname: CRM\nendpoints: [crm.example.com]\n")
+	if code, _, errOut := run("systems", "save", "-f", other); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if got := f.routes[1]; got.call != "POST /systems" || got.body["endpoints"] == nil {
+		t.Fatalf("calls: %+v", f.routes)
+	}
+}
+
+// These kinds are read and written below the tenant asked for, so a key
+// bound to another one, or a tool turned off for the assistant, is no
+// concern of theirs: no MCP call is made.
+func TestKindsWithRoutesNeedNoTool(t *testing.T) {
+	for _, c := range []struct {
+		use, name, file          string
+		get, update, new, delete string // "" where the kind has none
+	}{
+		{"specs", "Sales quotations", "name: %s\n", "GET /specs/sp1/details?format=json", "POST /specs", "POST /specs", "DELETE /specs/sp1"},
+		{"requests", "Orders to ERP", "title: %s\n", "GET /requests/rq1/details", "PATCH /requests/rq1", "POST /requests", "DELETE /requests/rq1"},
+		{"tasks", "Map the fields", "title: %s\n", "", "PATCH /tasks/ta1", "POST /tasks", ""},
+		{"systems", "erp", "key: %s\n", "GET /systems/sy1/details", "PATCH /systems/sy1", "POST /systems", "DELETE /systems/sy1"},
+		{"people", "Sam Cole", "name: %s\n", "GET /people/pe1/details", "PATCH /people/pe1", "POST /people", "DELETE /people/pe1"},
+		{"schemas", "shop/Order", "name: %s\n", "GET /schemas/shop%2FOrder/document", "POST /schemas", "POST /schemas", "DELETE /schemas/shop%2FOrder"},
+		{"usage-plans", "Basic", "name: %s\n", "", "PATCH /usage-plans/up1", "POST /usage-plans", "DELETE /usage-plans/up1"},
+		{"recipes", "retry", "", "", "", "", "DELETE /recipes/rc1"},
+	} {
+		t.Run(c.use, func(t *testing.T) {
+			f, run := setup(t)
+			f.keyTenant = "99999999-2222-3333-4444-555555555555"
+			var want []string
+			do := func(call string, args ...string) {
+				if code, _, errOut := run(append([]string{c.use}, args...)...); code != 0 {
+					t.Fatalf("%v: exit %d: %s", args, code, errOut)
+				}
+				if call != "" {
+					want = append(want, call)
+				}
+			}
+			do("", "list")
+			do(c.get, "get", c.name)
+			if c.file != "" {
+				do(c.update, "save", "-f", writeFile(t, "a.yaml", fmt.Sprintf(c.file, c.name)))
+				do(c.new, "save", "-f", writeFile(t, "b.yaml", fmt.Sprintf(c.file, "another")))
+			}
+			if c.delete != "" {
+				do(c.delete, "delete", c.name, "--yes")
+			}
+			var got []string
+			for _, r := range f.routes {
+				got = append(got, r.call)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("called %v, want %v", got, want)
+			}
+			if len(f.calls) != 0 {
+				t.Fatalf("MCP was asked: %+v", f.calls)
+			}
+			if c.use == "specs" && (f.routes[1].body["spec"] != "sp1" || f.routes[2].body["spec"] != nil) {
+				t.Fatalf("a save names the spec it changes: %+v", f.routes)
+			}
+		})
+	}
+}
+
+func TestCallReachesAnyRoute(t *testing.T) {
+	f, run := setup(t)
+	code, out, errOut := run("call", "get", "/specs?updated_since=2026-12-24T08:00:00Z", "-o", "json")
+	if code != 0 || !strings.Contains(out, "Sales quotations") || f.queries[0].Get("updated_since") == "" {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	file := writeFile(t, "done.yaml", "minutes: 30\n")
+	code, out, errOut = run("call", "POST", "/tasks/ta1/finish", "-f", file)
+	if code != 0 || !strings.Contains(out, "done") {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	if body := f.writes[0]["data"].(map[string]any); body["minutes"] != float64(30) {
+		t.Fatalf("body: %v", f.writes)
+	}
+	if code, out, _ = run("call", "GET", "/tenants", "--outside"); code != 0 || !strings.Contains(out, "Acme") {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+	for _, args := range [][]string{{"PUT", "/specs"}, {"GET", "specs"}} {
+		if code, _, _ = run(append([]string{"call"}, args...)...); code != exitUsage {
+			t.Fatalf("%v: exit %d", args, code)
+		}
 	}
 }

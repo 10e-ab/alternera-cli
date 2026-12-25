@@ -450,17 +450,7 @@ func (a *app) previewContents(p plannedTenant) (preview, error) {
 	base := "/tenants/" + p.id
 	return a.validate(a.cli, base, arch, importOptions{
 		mode: "update_existing", secrets: p.secrets, filename: "apply.zip",
-		include: resourceGroups(),
 	})
-}
-
-// resourceGroups includes the four groups apply writes.
-func resourceGroups() map[string]bool {
-	include := onlyGroup("environments")
-	for _, g := range []string{"variables", "reverse_sites", "clients"} {
-		include[g] = true
-	}
-	return include
 }
 
 func (a *app) executeTenant(cl *client.Client, p plannedTenant, dir string) error {
@@ -496,7 +486,7 @@ func (a *app) executeTenant(cl *client.Client, p plannedTenant, dir string) erro
 		}
 		if err := a.runImport(arch, importOptions{
 			mode: "update_existing", secrets: p.secrets, quiet: true,
-			filename: "apply.zip", include: resourceGroups(),
+			filename: "apply.zip",
 		}); err != nil {
 			return err
 		}

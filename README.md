@@ -41,6 +41,24 @@ alternera --context test export -O acme.zip
 alternera --context prod import acme.zip
 ```
 
+Single records move the same way. `pipelines`, `tests`, `recipes`, `schemas`,
+`apis`, `specs`, `requests`, `systems` and `people` each have `list`, `get`,
+`export` and `import`, and take a name or an id:
+
+```bash
+alternera pipelines list
+alternera pipelines export orders-to-erp -O orders.yaml
+alternera --context prod pipelines import orders.yaml
+```
+
+A script that keeps two installs in step asks for what changed, and `call`
+reaches the routes no other command has:
+
+```bash
+alternera specs list --updated-since 2026-12-24T08:00:00Z -o json
+alternera call GET '/tasks/search?open=true' -o json
+```
+
 For a CI job, `ALTERNERA_URL`, `ALTERNERA_TOKEN` and `ALTERNERA_TENANT` take the
 place of a context. `alternera --help` lists every command; the user guide's page
 [The command-line client](https://github.com/10e-ab/alternera/blob/main/docs/user/cli.md),

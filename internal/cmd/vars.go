@@ -123,7 +123,6 @@ does a secret: --secret=false makes a secret plain.`,
 			}
 			err = a.runImport(arch, importOptions{
 				mode: "update_existing", secrets: secrets, quiet: true,
-				include: onlyGroup("variables"),
 			})
 			if err != nil {
 				return err
@@ -234,15 +233,6 @@ func variableDoc(env, key, value, description string, secret bool) (map[string]a
 		doc["value"] = value
 	}
 	return doc, secrets
-}
-
-// onlyGroup includes one import group and leaves the others out.
-func onlyGroup(group string) map[string]bool {
-	include := map[string]bool{}
-	for _, g := range importGroups {
-		include[g] = g == group
-	}
-	return include
 }
 
 // secretValue reads a secret's value from where a spec points.

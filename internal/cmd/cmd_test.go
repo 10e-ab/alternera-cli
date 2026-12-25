@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,7 @@ type fakeInstall struct {
 	mu       sync.Mutex
 	uploads  []upload
 	requests []string
+	queries  []url.Values // of the lists the fake answers
 	preview  map[string]any
 	members  []map[string]any
 	status   int    // forced status for every request, when set
@@ -29,9 +31,11 @@ type fakeInstall struct {
 	// MCP tool calls (tools_test.go): what was called, and the tenant the
 	// key acts in (tenantID when empty).
 	calls     []toolCall
+	routes    []routeCall
 	keyTenant string
 	writes    []map[string]any // JSON:API writes, by their data
 	auth      []map[string]any // the auth profiles the fake keeps
+	groups    []string         // the import groups the fake takes
 	caCerts   []map[string]any // the CA certificates the fake keeps
 	// refuseActivate: a release's activation answers 422.
 	refuseActivate bool
@@ -141,7 +145,7 @@ func (f *fakeInstall) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/api/json/tenants/"+tenantID+"/pipeline-releases/")})
 	case r.URL.Path == "/api/tenants/"+tenantID+"/members":
 		data(f.members)
-	case strings.HasPrefix(r.URL.Path, "/api/tenants/"+tenantID+"/import/"):
+	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/tenants/"+tenantID+"/import/"):
 		f.uploads = append(f.uploads, readUpload(r))
 		if strings.HasSuffix(r.URL.Path, "/validate") {
 			if f.preview["valid"] == false {
@@ -186,7 +190,7 @@ func readUpload(r *http.Request) upload {
 
 func setup(t *testing.T) (*fakeInstall, func(args ...string) (int, string, string)) {
 	t.Helper()
-	f := &fakeInstall{preview: map[string]any{
+	f := &fakeInstall{groups: []string{"pipelines", "specs", "clients", "work", "request_types", "added_later"}, preview: map[string]any{
 		"valid": true, "errors": []any{}, "warnings": []any{},
 		"summary": map[string]any{"tenant_variables": map[string]any{"create": 0, "update": 1, "skip": 0}},
 		"changes": []any{map[string]any{"action": "update", "resource_type": "variable", "name": "staging/TOKEN"}},
@@ -254,8 +258,13 @@ func TestVarsSetSendsASecretOutsideTheArchive(t *testing.T) {
 	if up.fields["secrets"] != `{"staging/TOKEN":"s3cret"}` {
 		t.Fatalf("secrets field: %q", up.fields["secrets"])
 	}
-	if up.fields["import_mode"] != "update_existing" || up.fields["include_tests"] != "false" || up.fields["include_variables"] != "true" {
+	if up.fields["import_mode"] != "update_existing" {
 		t.Fatalf("fields: %v", up.fields)
+	}
+	for name := range up.entries {
+		if name != "meta.yaml" && !strings.HasPrefix(name, "variables/") {
+			t.Fatalf("the archive holds more than the variable: %s", name)
+		}
 	}
 }
 

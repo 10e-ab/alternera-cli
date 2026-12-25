@@ -14,9 +14,9 @@ func (a *app) apiCommands(c *cobra.Command) {
 	var file, namespace, basePath, site string
 	var hosts []string
 	imp := &cobra.Command{
-		Use:   "import NAME -f OPENAPI_FILE",
+		Use:   "import-openapi NAME -f OPENAPI_FILE",
 		Short: "Import an OpenAPI 3.0 or 3.1 file as an API definition, or over the one of that name",
-		Long: `import stores the file as the definition NAME: a new one, or the one of
+		Long: `import-openapi stores the file as the definition NAME: a new one, or the one of
 that name, whose schemas the file then replaces (its components.schemas
 become registry schemas under --namespace). --host and --base-path say
 where it is served; on an existing definition they are set when they
